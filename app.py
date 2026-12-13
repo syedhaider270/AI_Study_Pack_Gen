@@ -1,467 +1,462 @@
 
-import os
-import time
 import streamlit as st
 import os
 from study_workflow import StudyPackWorkflow
 
 
-class StudyPackWorkflow:
-    """
-    Multi-stage AI workflow for personalized study-pack generation.
+# --------------------------------------------------
+# PAGE CONFIGURATION
+# --------------------------------------------------
 
-    Stages:
-    1. Planning
-    2. Content Generation
-    3. Assessment
-    4. Review
-    5. Refinement
-    """
+st.set_page_config(
+    page_title="AI Study Pack Generator",
+    page_icon="📚",
+    layout="wide"
+)
 
-    def __init__(self, api_key=None, model="llama-3.3-70b-versatile"):
-        self.api_key = api_key or os.getenv("GROQ_API_KEY")
 
-        if not self.api_key:
-            raise ValueError("Groq API key is missing.")
+# --------------------------------------------------
+# CUSTOM CSS
+# --------------------------------------------------
 
-        self.client = Groq(api_key=self.api_key)
-        self.model = model
+st.markdown("""
+<style>
+.main {
+    background-color: #f8fafc;
+}
 
-        self.context = {}
-        self.stage_results = {}
+.main-title {
+    font-size: 36px;
+    font-weight: 800;
+    color: #2563eb;
+}
 
-    def call_ai(self, system_prompt, user_prompt, stage_name):
-        """Call Groq with retry and error handling."""
+.subtitle {
+    color: #64748b;
+    font-size: 16px;
+}
 
-        max_retries = 3
+.stage-card {
+    padding: 15px;
+    border-radius: 10px;
+    background-color: #f1f5f9;
+    margin-bottom: 10px;
+}
 
-        for attempt in range(max_retries):
-            try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": system_prompt
-                        },
-                        {
-                            "role": "user",
-                            "content": user_prompt
-                        }
-                    ],
-                    temperature=0.4,
-                    max_tokens=7500
-                )
+.stButton > button {
+    border-radius: 8px;
+    font-weight: 600;
+}
+</style>
+""", unsafe_allow_html=True)
 
-                result = response.choices[0].message.content
 
-                if not result or not result.strip():
-                    raise ValueError("The AI returned an empty response.")
+# --------------------------------------------------
+# SESSION STATE
+# --------------------------------------------------
 
-                return result.strip()
+if "study_pack" not in st.session_state:
+    st.session_state.study_pack = None
 
-            except Exception as e:
-                if attempt == max_retries - 1:
-                    raise RuntimeError(
-                        f"{stage_name} failed after "
-                        f"{max_retries} attempts: {str(e)}"
-                    ) from e
+if "stage_results" not in st.session_state:
+    st.session_state.stage_results = {}
 
-                time.sleep(2 ** attempt)
+if "workflow_status" not in st.session_state:
+    st.session_state.workflow_status = {}
 
-    def validate_response(self, result, stage_name):
-        """Basic response validation."""
 
-        if not isinstance(result, str) or len(result.strip()) < 30:
-            raise ValueError(
-                f"{stage_name} returned incomplete content."
+# --------------------------------------------------
+# HEADER
+# --------------------------------------------------
+
+st.markdown(
+    '<div class="main-title">📚 AI Study Pack Generator</div>',
+    unsafe_allow_html=True
+)
+
+st.markdown(
+    '<div class="subtitle">'
+    'Generate personalized learning materials through a '
+    'multi-stage AI workflow powered by Groq.'
+    '</div>',
+    unsafe_allow_html=True
+)
+
+st.divider()
+
+
+# --------------------------------------------------
+# SIDEBAR
+# --------------------------------------------------
+
+with st.sidebar:
+
+    st.header("⚙️ Configuration")
+
+    api_key = st.text_input(
+        "Groq API Key",
+        type="password",
+        value=os.getenv("GROQ_API_KEY", ""),
+        help="Enter your Groq API key."
+    )
+
+    st.markdown(
+        "[Get your Groq API key](https://console.groq.com/keys)"
+    )
+
+    st.divider()
+
+    st.subheader("AI Workflow")
+
+    workflow_stages = [
+        "1. Planning",
+        "2. Content Generation",
+        "3. Assessment",
+        "4. Review",
+        "5. Refinement"
+    ]
+
+    for stage in workflow_stages:
+        st.write(f"🔹 {stage}")
+
+    st.divider()
+
+    st.caption("Model: Llama 3.3 70B Versatile")
+    st.caption("Framework: Streamlit")
+    st.caption("AI Provider: Groq")
+
+
+# --------------------------------------------------
+# USER INPUT
+# --------------------------------------------------
+
+st.header("🎯 Create Your Personalized Study Pack")
+
+with st.form("study_pack_form"):
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        subject = st.text_input(
+            "Subject Name",
+            placeholder="e.g. Mechanical Engineering"
+        )
+
+        topic = st.text_input(
+            "Topic / Skill to Learn",
+            placeholder="e.g. Thermodynamics"
+        )
+
+        level = st.selectbox(
+            "Current Knowledge Level",
+            [
+                "Beginner",
+                "Intermediate",
+                "Advanced",
+                "Expert"
+            ]
+        )
+
+    with col2:
+
+        duration = st.selectbox(
+            "Completion Duration",
+            [
+                "1 Week",
+                "2 Weeks",
+                "1 Month",
+                "2 Months",
+                "3 Months",
+                "6 Months",
+                "Custom"
+            ]
+        )
+
+        hours = st.number_input(
+            "Study Hours Per Week",
+            min_value=1,
+            max_value=80,
+            value=10
+        )
+
+        custom_duration = ""
+
+        if duration == "Custom":
+            custom_duration = st.text_input(
+                "Enter Custom Duration",
+                placeholder="e.g. 45 days"
             )
 
-        return result.strip()
+    objectives = st.text_area(
+        "Learning Objectives",
+        placeholder=(
+            "What do you want to learn or achieve?\n"
+            "Example:\n"
+            "- Understand fundamental concepts\n"
+            "- Solve numerical problems\n"
+            "- Prepare for examinations"
+        ),
+        height=130
+    )
 
-    # --------------------------------------------------
-    # STAGE 1: PLANNING
-    # --------------------------------------------------
+    syllabus = st.text_area(
+        "Syllabus / Reference Material (Optional)",
+        placeholder=(
+            "Paste your syllabus, course outline, "
+            "important topics or reference material here."
+        ),
+        height=160
+    )
 
-    def planning_stage(self, user_data):
+    submitted = st.form_submit_button(
+        "🚀 Generate My Study Pack",
+        use_container_width=True
+    )
 
-        system_prompt = """
-        You are an expert educational curriculum planner.
 
-        Create a personalized learning plan based on the student's
-        knowledge level, learning objectives, available time and
-        requested completion duration.
+# --------------------------------------------------
+# WORKFLOW EXECUTION
+# --------------------------------------------------
 
-        Your plan must include:
+if submitted:
 
-        1. Learning goals
-        2. Logical learning modules
-        3. Topics and subtopics
-        4. Estimated time for each module
-        5. Recommended learning sequence
-        6. Weekly study schedule
-        7. Important concepts to prioritize
-        8. Expected learning outcomes
+    if not api_key:
+        st.error("Please enter your Groq API key.")
 
-        Respect the student's available study hours.
-        Do not invent syllabus requirements.
-        Clearly identify any assumptions.
-        Return a well-structured Markdown document.
-        """
+    elif not subject.strip() or not topic.strip():
+        st.error("Please enter both subject and topic.")
 
-        user_prompt = f"""
-        STUDENT INFORMATION:
+    elif not objectives.strip():
+        st.error("Please provide your learning objectives.")
 
-        Subject: {user_data['subject']}
-        Topic: {user_data['topic']}
-        Knowledge Level: {user_data['level']}
-        Completion Duration: {user_data['duration']}
-        Weekly Study Hours: {user_data['hours']}
+    elif duration == "Custom" and not custom_duration.strip():
+        st.error("Please enter your custom completion duration.")
 
-        Learning Objectives:
-        {user_data['objectives']}
+    else:
 
-        Additional Syllabus / Reference Material:
-        {user_data['syllabus'] or 'Not provided'}
-
-        Create the personalized learning plan.
-        """
-
-        result = self.call_ai(
-            system_prompt,
-            user_prompt,
-            "Planning Stage"
+        final_duration = (
+            custom_duration.strip()
+            if duration == "Custom"
+            else duration
         )
 
-        result = self.validate_response(result, "Planning Stage")
-
-        self.context["user_data"] = user_data
-        self.context["learning_plan"] = result
-
-        self.stage_results["planning"] = result
-
-        return result
-
-    # --------------------------------------------------
-    # STAGE 2: CONTENT GENERATION
-    # --------------------------------------------------
-
-    def content_generation_stage(self):
-
-        system_prompt = """
-        You are an expert educational content developer.
-
-        Generate comprehensive but easy-to-understand study material
-        using the student's profile and approved learning plan.
-
-        Include:
-
-        1. Detailed study notes for every planned module
-        2. Definitions and fundamental concepts
-        3. Step-by-step explanations
-        4. Practical examples and applications
-        5. Important formulas, where applicable
-        6. Common mistakes and misconceptions
-        7. Key points for examination preparation
-        8. Flashcards with questions and answers
-
-        Adapt explanations to the student's knowledge level.
-
-        Maintain consistency with the learning plan.
-        Do not introduce unrelated topics.
-        Use Markdown headings and tables where appropriate.
-        """
-
-        user_prompt = f"""
-        STUDENT PROFILE:
-        {self.context['user_data']}
-
-        APPROVED LEARNING PLAN:
-        {self.context['learning_plan']}
-
-        Generate the complete study material.
-        """
-
-        result = self.call_ai(
-            system_prompt,
-            user_prompt,
-            "Content Generation Stage"
-        )
-
-        result = self.validate_response(
-            result,
-            "Content Generation Stage"
-        )
-
-        self.context["study_content"] = result
-        self.stage_results["content"] = result
-
-        return result
-
-    # --------------------------------------------------
-    # STAGE 3: ASSESSMENT
-    # --------------------------------------------------
-
-    def assessment_stage(self):
-
-        system_prompt = """
-        You are an educational assessment specialist.
-
-        Create an assessment strictly based on the supplied study content.
-
-        Include:
-
-        1. Multiple-choice questions (MCQs)
-        2. Four options per MCQ
-        3. Correct answers
-        4. Explanations for correct answers
-        5. Short-answer questions
-        6. Answers to short questions
-        7. Difficulty levels: Easy, Medium and Hard
-
-        Generate a balanced assessment that tests understanding,
-        application and analytical ability.
-
-        Do not create questions outside the supplied study content.
-        Clearly label every correct answer.
-        """
-
-        user_prompt = f"""
-        STUDENT LEVEL:
-        {self.context['user_data']['level']}
-
-        LEARNING OBJECTIVES:
-        {self.context['user_data']['objectives']}
-
-        STUDY CONTENT:
-        {self.context['study_content']}
-
-        Generate the assessment with answers and explanations.
-        """
-
-        result = self.call_ai(
-            system_prompt,
-            user_prompt,
-            "Assessment Stage"
-        )
-
-        result = self.validate_response(
-            result,
-            "Assessment Stage"
-        )
-
-        self.context["assessment"] = result
-        self.stage_results["assessment"] = result
-
-        return result
-
-    # --------------------------------------------------
-    # STAGE 4: REVIEW
-    # --------------------------------------------------
-
-    def review_stage(self):
-
-        system_prompt = """
-        You are a strict academic quality assurance reviewer.
-
-        Review the complete study pack against the student's original
-        requirements and approved learning plan.
-
-        Check:
-
-        1. Coverage of learning objectives
-        2. Accuracy and consistency of explanations
-        3. Completeness of study notes
-        4. Relevance of practical examples
-        5. Quality of formulas and definitions
-        6. Quality and relevance of assessment questions
-        7. Consistency of answers and explanations
-        8. Difficulty-level appropriateness
-        9. Study schedule feasibility
-        10. Missing or repetitive content
-
-        Identify specific problems and provide corrections.
-
-        Do not claim technical or factual accuracy has been externally
-        verified. Flag uncertain claims for human verification.
-
-        Return a structured review containing:
-        - Overall quality: PASS or NEEDS IMPROVEMENT
-        - Score out of 100
-        - Strengths
-        - Identified issues
-        - Specific refinement instructions
-
-        Be critical and do not automatically approve weak content.
-        """
-
-        user_prompt = f"""
-        ORIGINAL STUDENT REQUIREMENTS:
-        {self.context['user_data']}
-
-        LEARNING PLAN:
-        {self.context['learning_plan']}
-
-        STUDY NOTES:
-        {self.context['study_content']}
-
-        ASSESSMENT:
-        {self.context['assessment']}
-
-        Perform a complete quality review.
-        """
-
-        result = self.call_ai(
-            system_prompt,
-            user_prompt,
-            "Review Stage"
-        )
-
-        result = self.validate_response(result, "Review Stage")
-
-        self.context["review"] = result
-        self.stage_results["review"] = result
-
-        return result
-
-    # --------------------------------------------------
-    # STAGE 5: REFINEMENT
-    # --------------------------------------------------
-
-    def refinement_stage(self):
-
-        system_prompt = """
-        You are a senior educational content editor.
-
-        Your job is to refine the entire study pack using the
-        quality review provided.
-
-        You must:
-
-        1. Correct identified weaknesses.
-        2. Improve unclear explanations.
-        3. Address missing learning objectives.
-        4. Improve assessment quality.
-        5. Correct inconsistencies between answers and questions.
-        6. Remove unnecessary repetition.
-        7. Improve study schedule organization.
-        8. Preserve useful original content.
-
-        Produce ONE complete, polished and final study pack.
-
-        Final output must contain:
-
-        # Personalized Study Pack
-        ## Student Learning Profile
-        ## Learning Objectives
-        ## Complete Study Notes
-        ## Important Formulas
-        ## Practical Examples
-        ## Flashcards
-        ## Assessment Questions
-        ## Answers and Explanations
-        ## Weekly Study Timetable
-        ## Revision Checklist
-        ## Final Study Recommendations
-
-        If a section is not applicable, clearly state that.
-        Do not invent factual references or claim external verification.
-        Use professional, readable Markdown formatting.
-        """
-
-        user_prompt = f"""
-        STUDENT PROFILE:
-        {self.context['user_data']}
-
-        APPROVED LEARNING PLAN:
-        {self.context['learning_plan']}
-
-        ORIGINAL STUDY CONTENT:
-        {self.context['study_content']}
-
-        ASSESSMENT:
-        {self.context['assessment']}
-
-        QUALITY REVIEW:
-        {self.context['review']}
-
-        Apply the review recommendations and generate
-        the complete refined study pack.
-        """
-
-        result = self.call_ai(
-            system_prompt,
-            user_prompt,
-            "Refinement Stage"
-        )
-
-        result = self.validate_response(
-            result,
-            "Refinement Stage"
-        )
-
-        self.context["final_study_pack"] = result
-        self.stage_results["refinement"] = result
-
-        return result
-
-    # --------------------------------------------------
-    # COMPLETE WORKFLOW
-    # --------------------------------------------------
-
-    def generate_study_pack(self, user_data, progress_callback=None):
-
-        stages = [
-            ("Planning", self.planning_stage),
-            ("Content Generation", self.content_generation_stage),
-            ("Assessment", self.assessment_stage),
-            ("Review", self.review_stage),
-            ("Refinement", self.refinement_stage)
+        user_data = {
+            "subject": subject.strip(),
+            "topic": topic.strip(),
+            "level": level,
+            "duration": final_duration,
+            "hours": hours,
+            "objectives": objectives.strip(),
+            "syllabus": syllabus.strip()
+        }
+
+        st.session_state.study_pack = None
+        st.session_state.stage_results = {}
+        st.session_state.workflow_status = {}
+
+        st.header("🤖 AI Workflow Execution")
+
+        progress_bar = st.progress(0)
+
+        status_text = st.empty()
+
+        stage_area = st.container()
+
+        stage_names = [
+            "Planning",
+            "Content Generation",
+            "Assessment",
+            "Review",
+            "Refinement"
         ]
 
-        results = {}
+        status_icons = {
+            "running": "⏳",
+            "completed": "✅",
+            "failed": "❌"
+        }
 
-        for index, (stage_name, stage_function) in enumerate(stages):
+        def update_progress(index, stage_name, status):
 
-            try:
-                if progress_callback:
-                    progress_callback(
-                        index,
-                        stage_name,
-                        "running"
-                    )
+            st.session_state.workflow_status[stage_name] = status
 
-                result = (
-                    stage_function(user_data)
-                    if stage_name == "Planning"
-                    else stage_function()
+            if status == "completed":
+                progress_bar.progress(
+                    min(index / 5, 1.0)
                 )
 
-                results[stage_name] = result
+            elif status == "running":
+                progress_bar.progress(
+                    min(index / 5, 0.95)
+                )
 
-                if progress_callback:
-                    progress_callback(
-                        index + 1,
-                        stage_name,
-                        "completed"
-                    )
+            status_text.write(
+                f"{status_icons[status]} "
+                f"Stage: {stage_name} — {status.title()}"
+            )
 
-            except Exception as e:
+        try:
 
-                if progress_callback:
-                    progress_callback(
-                        index,
-                        stage_name,
-                        "failed"
-                    )
+            workflow = StudyPackWorkflow(
+                api_key=api_key
+            )
 
-                raise RuntimeError(
-                    f"Workflow stopped at {stage_name}: {str(e)}"
-                ) from e
+            with st.spinner(
+                "AI agents are working on your study pack..."
+            ):
 
-        return {
-            "final_study_pack": results["Refinement"],
-            "stage_results": results,
-            "review": results["Review"],
-            "status": "completed"
-        }
+                output = workflow.generate_study_pack(
+                    user_data,
+                    progress_callback=update_progress
+                )
+
+            st.session_state.study_pack = (
+                output["final_study_pack"]
+            )
+
+            st.session_state.stage_results = (
+                output["stage_results"]
+            )
+
+            progress_bar.progress(1.0)
+
+            status_text.success(
+                "All five AI workflow stages completed successfully!"
+            )
+
+            st.balloons()
+
+        except Exception as e:
+
+            st.error(
+                f"Study pack generation failed: {str(e)}"
+            )
+
+            st.info(
+                "Please check your API key, Groq API quota, "
+                "internet connection and try again."
+            )
+
+
+# --------------------------------------------------
+# WORKFLOW STATUS DISPLAY
+# --------------------------------------------------
+
+if st.session_state.workflow_status:
+
+    st.divider()
+    st.subheader("Workflow Execution Status")
+
+    columns = st.columns(5)
+
+    for index, stage in enumerate([
+        "Planning",
+        "Content Generation",
+        "Assessment",
+        "Review",
+        "Refinement"
+    ]):
+
+        status = st.session_state.workflow_status.get(
+            stage,
+            "pending"
+        )
+
+        with columns[index]:
+
+            if status == "completed":
+                st.success(stage)
+
+            elif status == "failed":
+                st.error(stage)
+
+            elif status == "running":
+                st.info(stage)
+
+            else:
+                st.write(f"⚪ {stage}")
+
+
+# --------------------------------------------------
+# RESULTS
+# --------------------------------------------------
+
+if st.session_state.stage_results:
+
+    st.divider()
+
+    st.header("📊 AI Workflow Results")
+
+    results = st.session_state.stage_results
+
+    tabs = st.tabs([
+        "📋 Learning Plan",
+        "📖 Study Content",
+        "📝 Assessment",
+        "🔍 Quality Review",
+        "✨ Final Study Pack"
+    ])
+
+    tab_mapping = [
+        ("Planning", 0),
+        ("Content Generation", 1),
+        ("Assessment", 2),
+        ("Review", 3),
+        ("Refinement", 4)
+    ]
+
+    for stage, tab_index in tab_mapping:
+
+        with tabs[tab_index]:
+
+            if stage in results:
+
+                st.markdown(results[stage])
+
+            else:
+
+                st.info(
+                    "This stage has not completed successfully."
+                )
+
+
+# --------------------------------------------------
+# DOWNLOAD FINAL STUDY PACK
+# --------------------------------------------------
+
+if st.session_state.study_pack:
+
+    st.divider()
+
+    st.header("⬇️ Download Your Study Pack")
+
+    st.download_button(
+        label="📥 Download Study Pack (Markdown)",
+        data=st.session_state.study_pack,
+        file_name="personalized_study_pack.md",
+        mime="text/markdown",
+        use_container_width=True
+    )
+
+    st.success(
+        "Your personalized study pack is ready!"
+    )
+
+
+# --------------------------------------------------
+# FOOTER
+# --------------------------------------------------
+
+st.divider()
+
+st.markdown(
+    """
+    <div style="text-align:center;color:#64748b;">
+        AI Study Pack Generator |
+        Powered by Groq + Llama 3.3 70B |
+        Built with Streamlit
+    </div>
+    """,
+    unsafe_allow_html=True
+)
