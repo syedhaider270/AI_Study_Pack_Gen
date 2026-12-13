@@ -17,6 +17,7 @@ class StudyPackWorkflow:
     """
 
     def __init__(self, api_key=None, model="openai/gpt-oss-20b"):
+
         self.api_key = api_key or os.getenv("GROQ_API_KEY")
 
         if not self.api_key:
@@ -28,13 +29,25 @@ class StudyPackWorkflow:
         self.context = {}
         self.stage_results = {}
 
-    def call_ai(self, system_prompt, user_prompt, stage_name):
-        """Call Groq with retry and error handling."""
+    # --------------------------------------------------
+    # COMMON AI CALL FUNCTION
+    # --------------------------------------------------
+
+    def call_ai(
+        self,
+        system_prompt,
+        user_prompt,
+        stage_name,
+        max_tokens=7500
+    ):
+        """Call Groq with retry and token-limit error handling."""
 
         max_retries = 3
 
         for attempt in range(max_retries):
+
             try:
+
                 response = self.client.chat.completions.create(
                     model=self.model,
                     messages=[
@@ -48,18 +61,39 @@ class StudyPackWorkflow:
                         }
                     ],
                     temperature=0.4,
-                    max_tokens=7500
+                    max_tokens=max_tokens
                 )
 
                 result = response.choices[0].message.content
 
                 if not result or not result.strip():
-                    raise ValueError("The AI returned an empty response.")
+                    raise ValueError(
+                        "The AI returned an empty response."
+                    )
 
                 return result.strip()
 
             except Exception as e:
+
+                error_message = str(e).lower()
+                status_code = getattr(e, "status_code", None)
+
+                # Do not retry oversized requests.
+                if (
+                    status_code == 413
+                    or "tokens per minute" in error_message
+                    or "request too large" in error_message
+                ):
+
+                    raise RuntimeError(
+                        f"{stage_name}: Request exceeded Groq's "
+                        "token limit. Reduce the prompt size "
+                        "or output token limit."
+                    ) from e
+
+                # Retry other temporary errors.
                 if attempt == max_retries - 1:
+
                     raise RuntimeError(
                         f"{stage_name} failed after "
                         f"{max_retries} attempts: {str(e)}"
@@ -67,10 +101,15 @@ class StudyPackWorkflow:
 
                 time.sleep(2 ** attempt)
 
+    # --------------------------------------------------
+    # RESPONSE VALIDATION
+    # --------------------------------------------------
+
     def validate_response(self, result, stage_name):
         """Basic response validation."""
 
         if not isinstance(result, str) or len(result.strip()) < 30:
+
             raise ValueError(
                 f"{stage_name} returned incomplete content."
             )
@@ -128,10 +167,14 @@ class StudyPackWorkflow:
         result = self.call_ai(
             system_prompt,
             user_prompt,
-            "Planning Stage"
+            "Planning Stage",
+            max_tokens=4000
         )
 
-        result = self.validate_response(result, "Planning Stage")
+        result = self.validate_response(
+            result,
+            "Planning Stage"
+        )
 
         self.context["user_data"] = user_data
         self.context["learning_plan"] = result
@@ -183,7 +226,8 @@ class StudyPackWorkflow:
         result = self.call_ai(
             system_prompt,
             user_prompt,
-            "Content Generation Stage"
+            "Content Generation Stage",
+            max_tokens=7500
         )
 
         result = self.validate_response(
@@ -240,7 +284,8 @@ class StudyPackWorkflow:
         result = self.call_ai(
             system_prompt,
             user_prompt,
-            "Assessment Stage"
+            "Assessment Stage",
+            max_tokens=4000
         )
 
         result = self.validate_response(
@@ -262,60 +307,88 @@ class StudyPackWorkflow:
         system_prompt = """
         You are a strict academic quality assurance reviewer.
 
-        Review the complete study pack against the student's original
+        Review the supplied study-pack material against the student's
         requirements and approved learning plan.
 
-        Check:
+        Evaluate:
 
         1. Coverage of learning objectives
         2. Accuracy and consistency of explanations
         3. Completeness of study notes
         4. Relevance of practical examples
         5. Quality of formulas and definitions
-        6. Quality and relevance of assessment questions
+        6. Quality of assessment questions
         7. Consistency of answers and explanations
         8. Difficulty-level appropriateness
         9. Study schedule feasibility
         10. Missing or repetitive content
 
-        Identify specific problems and provide corrections.
-
-        Do not claim technical or factual accuracy has been externally
-        verified. Flag uncertain claims for human verification.
+        Do not claim external verification of facts.
+        Flag uncertain claims for human verification.
 
         Return a structured review containing:
+
         - Overall quality: PASS or NEEDS IMPROVEMENT
         - Score out of 100
         - Strengths
         - Identified issues
         - Specific refinement instructions
 
-        Be critical and do not automatically approve weak content.
+        Be critical. Do not automatically approve weak content.
+        Keep the review concise and actionable.
         """
+
+        # Keep review input within a controlled size.
+
+        student_profile = str(
+            self.context.get("user_data", {})
+        )[:1500]
+
+        learning_plan = str(
+            self.context.get("learning_plan", "")
+        )[:3000]
+
+        study_content = str(
+            self.context.get("study_content", "")
+        )[:8000]
+
+        assessment = str(
+            self.context.get("assessment", "")
+        )[:4000]
 
         user_prompt = f"""
         ORIGINAL STUDENT REQUIREMENTS:
-        {self.context['user_data']}
+        {student_profile}
 
         LEARNING PLAN:
-        {self.context['learning_plan']}
+        {learning_plan}
 
         STUDY NOTES:
-        {self.context['study_content']}
+        {study_content}
 
         ASSESSMENT:
-        {self.context['assessment']}
+        {assessment}
 
-        Perform a complete quality review.
+        Review the supplied material and provide
+        specific refinement instructions.
+
+        IMPORTANT:
+        The supplied material may be abbreviated.
+        Identify limitations caused by missing content.
+        Do not assume that omitted sections have been reviewed.
         """
 
         result = self.call_ai(
             system_prompt,
             user_prompt,
-            "Review Stage"
+            "Review Stage",
+            max_tokens=1200
         )
 
-        result = self.validate_response(result, "Review Stage")
+        result = self.validate_response(
+            result,
+            "Review Stage"
+        )
 
         self.context["review"] = result
         self.stage_results["review"] = result
@@ -390,7 +463,8 @@ class StudyPackWorkflow:
         result = self.call_ai(
             system_prompt,
             user_prompt,
-            "Refinement Stage"
+            "Refinement Stage",
+            max_tokens=7500
         )
 
         result = self.validate_response(
@@ -422,6 +496,7 @@ class StudyPackWorkflow:
         for index, (stage_name, stage_function) in enumerate(stages):
 
             try:
+
                 if progress_callback:
                     progress_callback(
                         index,
