@@ -16,7 +16,7 @@ class StudyPackWorkflow:
     5. Refinement
     """
 
-    def __init__(self, api_key=None, model="openai/gpt-oss-120b"):
+    def __init__(self, api_key=None, model="openai/gpt-oss-20b"):
         self.api_key = api_key or os.getenv("GROQ_API_KEY")
 
         if not self.api_key:
