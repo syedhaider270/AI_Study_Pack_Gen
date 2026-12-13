@@ -726,3 +726,72 @@ def review_stage(self):
             "review": results["Review"],
             "status": "completed"
         }
+        
+    # --------------------------------------------------
+    # COMPLETE WORKFLOW
+    # --------------------------------------------------
+
+    def generate_study_pack(self, user_data, progress_callback=None):
+        """
+        Execute all five stages sequentially.
+        """
+
+        # Reset previous results for a fresh generation.
+        self.context = {}
+        self.stage_results = {}
+
+        stages = [
+            ("Planning", self.planning_stage),
+            ("Content Generation", self.content_generation_stage),
+            ("Assessment", self.assessment_stage),
+            ("Review", self.review_stage),
+            ("Refinement", self.refinement_stage)
+        ]
+
+        results = {}
+
+        for index, (stage_name, stage_function) in enumerate(stages):
+
+            try:
+                if progress_callback:
+                    progress_callback(
+                        index,
+                        stage_name,
+                        "running"
+                    )
+
+                if stage_name == "Planning":
+                    result = stage_function(user_data)
+                else:
+                    result = stage_function()
+
+                results[stage_name] = result
+
+                if progress_callback:
+                    progress_callback(
+                        index + 1,
+                        stage_name,
+                        "completed"
+                    )
+
+            except Exception as e:
+
+                if progress_callback:
+                    progress_callback(
+                        index,
+                        stage_name,
+                        "failed"
+                    )
+
+                raise RuntimeError(
+                    f"Workflow stopped at {stage_name}: {str(e)}"
+                ) from e
+
+        return {
+            "final_study_pack": results["Refinement"],
+            "stage_results": results,
+            "review": results["Review"],
+            "status": "completed"
+        }
+
+
