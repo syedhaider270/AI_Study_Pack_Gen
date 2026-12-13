@@ -1,14 +1,12 @@
 
 import os
 import time
-import math
-from collections import deque
 from groq import Groq
 
 
 class StudyPackWorkflow:
     """
-    Five-stage AI workflow for personalized study-pack generation.
+    Five-stage AI Study Pack Generator.
 
     Stages:
     1. Planning
@@ -16,20 +14,9 @@ class StudyPackWorkflow:
     3. Assessment
     4. Review
     5. Refinement
-
-    Includes:
-    - Groq API integration
-    - Rolling TPM budget safeguard
-    - Stage-specific output limits
-    - Prompt-size controls
-    - Error handling
     """
 
-    def __init__(
-        self,
-        api_key=None,
-        model="openai/gpt-oss-20b"
-    ):
+    def __init__(self, api_key=None, model="openai/gpt-oss-20b"):
 
         self.api_key = api_key or os.getenv("GROQ_API_KEY")
 
@@ -42,253 +29,148 @@ class StudyPackWorkflow:
         self.context = {}
         self.stage_results = {}
 
-        # Conservative local TPM safeguard.
-        self.tpm_limit = 8000
-        self.safety_budget = 6500
+    # ==================================================
+    # COMMON AI CALL
+    # ==================================================
 
-        # Approximate tokens reserved per request.
-        self.token_history = deque()
+    def call_ai(
+        self,
+        system_prompt,
+        user_prompt,
+        stage_name,
+        max_tokens=4000
+    ):
+        """Make Groq API calls with error handling."""
 
-    # --------------------------------------------------
-    # TEXT AND TOKEN HELPERS
-    # --------------------------------------------------
+        max_retries = 3
 
-    def limit_text(self, text, max_chars):
-        """Limit text passed between workflow stages."""
+        for attempt in range(max_retries):
 
-        if not isinstance(text, str):
-            text = str(text)
+            try:
 
-        if len(text) <= max_chars:
-            return text
-
-        return (
-            text[:max_chars]
-            + "\n\n[Content abbreviated to control API usage.]"
-        )
-
-    def estimate_tokens(self, text):
-        """
-        Conservative rough estimate.
-        Actual tokenization depends on the model.
-        """
-
-        return math.ceil(len(text) / 3)
-
-    def wait_for_token_budget(self, estimated_tokens):
-        """
-        Keep estimated requests within a rolling 60-second
-        local budget for this workflow instance.
-        """
-
-        if estimated_tokens > self.safety_budget:
-            raise RuntimeError(
-                f"Estimated request size is {estimated_tokens} tokens. "
-                f"The configured safe request budget is "
-                f"{self.safety_budget}. Reduce the prompt or output limit."
-            )
-
-        while True:
-
-            now = time.monotonic()
-
-            # Remove requests older than 60 seconds.
-            while (
-                self.token_history
-                and now - self.token_history[0][0] >= 60
-            ):
-                self.token_history.popleft()
-
-            used_tokens = sum(
-                item[1] for item in self.token_history
-            )
-
-            if used_tokens + estimated_tokens <= self.safety_budget:
-                self.token_history.append(
-                    (now, estimated_tokens)
-                )
-                return
-
-            # Wait until the oldest reservation expires.
-            wait_time = max(
-                1,
-                60 - (now - self.token_history[0][0]) + 1
-            )
-
-            print(
-                f"TPM safeguard: waiting approximately "
-                f"{int(wait_time)} seconds..."
-            )
-
-            time.sleep(wait_time)
-
-    # --------------------------------------------------
-    # COMMON AI CALL FUNCTION
-    # --------------------------------------------------
-
-    
-def call_ai(
-    self,
-    system_prompt,
-    user_prompt,
-    stage_name,
-    max_tokens=4000
-):
-    """Call Groq with controlled reasoning and improved diagnostics."""
-
-    max_retries = 3
-
-    for attempt in range(max_retries):
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": system_prompt
-                    },
-                    {
-                        "role": "user",
-                        "content": user_prompt
-                    }
-                ],
-                temperature=0.4,
-
-                # Total completion budget, including reasoning.
-                max_completion_tokens=max_tokens,
-
-                # Reduce internal reasoning-token consumption.
-                reasoning_effort="low",
-
-                # We need the final answer, not the reasoning field.
-                include_reasoning=False
-            )
-
-            if not response.choices:
-                raise RuntimeError(
-                    f"{stage_name}: Groq returned no completion choices."
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": system_prompt
+                        },
+                        {
+                            "role": "user",
+                            "content": user_prompt
+                        }
+                    ],
+                    temperature=0.4,
+                    max_completion_tokens=max_tokens,
+                    reasoning_effort="low",
+                    include_reasoning=False
                 )
 
-            choice = response.choices[0]
-            message = choice.message
-            result = message.content
-
-            if not result or not result.strip():
-
-                finish_reason = choice.finish_reason
-
-                usage_info = "Usage information unavailable."
-
-                if response.usage:
-                    usage_info = (
-                        f"Prompt tokens: {response.usage.prompt_tokens}; "
-                        f"completion tokens: "
-                        f"{response.usage.completion_tokens}."
+                if not response.choices:
+                    raise RuntimeError(
+                        "Groq returned no completion choices."
                     )
 
-                raise RuntimeError(
-                    f"{stage_name}: Groq returned empty content. "
-                    f"Finish reason: {finish_reason}. "
-                    f"{usage_info} "
-                    "Try increasing max_completion_tokens or "
-                    "reducing the input prompt."
-                )
+                choice = response.choices[0]
+                result = choice.message.content
 
-            return result.strip()
+                if not result or not result.strip():
 
-        except Exception as e:
+                    finish_reason = choice.finish_reason
 
-            error_message = str(e).lower()
-            status_code = getattr(e, "status_code", None)
+                    raise RuntimeError(
+                        f"Empty AI response. "
+                        f"Finish reason: {finish_reason}"
+                    )
 
-            # Do not retry token-limit or empty-response errors.
-            if (
-                status_code == 413
-                or "tokens per minute" in error_message
-                or "request too large" in error_message
-                or "returned empty content" in error_message
-                or "no completion choices" in error_message
-            ):
-                raise RuntimeError(
-                    f"{stage_name} failed: {str(e)}"
-                ) from e
+                return result.strip()
 
-            if attempt == max_retries - 1:
-                raise RuntimeError(
-                    f"{stage_name} failed after "
-                    f"{max_retries} attempts: {str(e)}"
-                ) from e
+            except Exception as e:
 
-            time.sleep(2 ** attempt)
+                error = str(e).lower()
+                status_code = getattr(e, "status_code", None)
 
-    # --------------------------------------------------
-    # RESPONSE VALIDATION
-    # --------------------------------------------------
+                # Token limit errors should not be retried.
+                if (
+                    status_code == 413
+                    or "tokens per minute" in error
+                    or "request too large" in error
+                    or "empty ai response" in error
+                    or "no completion choices" in error
+                ):
+                    raise RuntimeError(
+                        f"{stage_name}: {str(e)}"
+                    ) from e
+
+                if attempt == max_retries - 1:
+                    raise RuntimeError(
+                        f"{stage_name} failed after "
+                        f"{max_retries} attempts: {str(e)}"
+                    ) from e
+
+                time.sleep(2 ** attempt)
+
+    # ==================================================
+    # VALIDATE RESPONSE
+    # ==================================================
 
     def validate_response(self, result, stage_name):
 
-        if not isinstance(result, str) or len(result.strip()) < 30:
+        if not isinstance(result, str):
             raise ValueError(
-                f"{stage_name} returned incomplete content."
+                f"{stage_name}: Invalid AI response."
+            )
+
+        if len(result.strip()) < 30:
+            raise ValueError(
+                f"{stage_name}: AI response is incomplete."
             )
 
         return result.strip()
 
-    # --------------------------------------------------
+    # ==================================================
     # STAGE 1: PLANNING
-    # --------------------------------------------------
+    # ==================================================
 
     def planning_stage(self, user_data):
 
         system_prompt = """
         You are an expert educational curriculum planner.
 
-        Create a personalized learning plan based on the student's
-        knowledge level, learning objectives, available time and
-        requested completion duration.
+        Create a personalized learning plan.
 
         Include:
 
         1. Learning goals
-        2. Logical learning modules
+        2. Learning modules
         3. Topics and subtopics
         4. Estimated time for each module
         5. Recommended learning sequence
         6. Weekly study schedule
-        7. Important concepts to prioritize
+        7. Important concepts
         8. Expected learning outcomes
 
         Respect the student's available study hours.
         Do not invent syllabus requirements.
-        Clearly identify assumptions.
+        Identify assumptions clearly.
 
-        Return a structured Markdown document.
+        Return structured Markdown.
         """
 
-        syllabus = self.limit_text(
-            user_data.get("syllabus") or "Not provided",
-            5000
-        )
-
-        objectives = self.limit_text(
-            user_data.get("objectives", ""),
-            2000
-        )
-
         user_prompt = f"""
-        STUDENT INFORMATION:
+        STUDENT INFORMATION
 
-        Subject: {user_data.get('subject', '')}
-        Topic: {user_data.get('topic', '')}
-        Knowledge Level: {user_data.get('level', '')}
-        Completion Duration: {user_data.get('duration', '')}
-        Weekly Study Hours: {user_data.get('hours', '')}
+        Subject: {user_data['subject']}
+        Topic: {user_data['topic']}
+        Level: {user_data['level']}
+        Duration: {user_data['duration']}
+        Weekly Study Hours: {user_data['hours']}
 
         Learning Objectives:
-        {objectives}
+        {user_data['objectives']}
 
-        Additional Syllabus / Reference Material:
-        {syllabus}
+        Additional Syllabus:
+        {user_data.get('syllabus', 'Not provided')}
 
         Create the personalized learning plan.
         """
@@ -297,7 +179,7 @@ def call_ai(
             system_prompt,
             user_prompt,
             "Planning Stage",
-            max_tokens=1600
+            max_tokens=4000
         )
 
         result = self.validate_response(
@@ -312,61 +194,50 @@ def call_ai(
 
         return result
 
-    # --------------------------------------------------
+    # ==================================================
     # STAGE 2: CONTENT GENERATION
-    # --------------------------------------------------
+    # ==================================================
 
     def content_generation_stage(self):
 
         system_prompt = """
         You are an expert educational content developer.
 
-        Generate useful, comprehensive and easy-to-understand
-        study material using the student's profile and learning plan.
+        Generate comprehensive, beginner-friendly study material.
 
         Include:
 
-        1. Study notes for planned modules
+        1. Detailed study notes
         2. Definitions and fundamental concepts
         3. Step-by-step explanations
-        4. Practical examples and applications
-        5. Important formulas, where applicable
-        6. Common mistakes and misconceptions
+        4. Practical examples
+        5. Important formulas
+        6. Common mistakes
         7. Examination preparation points
         8. Flashcards with questions and answers
 
-        Adapt explanations to the student's knowledge level.
+        Adapt explanations to the student's level.
+        Follow the approved learning plan.
+        Avoid unrelated topics.
 
-        Maintain consistency with the learning plan.
-        Do not introduce unrelated topics.
-
-        Prioritize important concepts and avoid unnecessary repetition.
-        Return well-structured Markdown.
+        Use Markdown headings and tables.
         """
-
-        profile = str(self.context["user_data"])
-
-        learning_plan = self.limit_text(
-            self.context["learning_plan"],
-            7000
-        )
 
         user_prompt = f"""
         STUDENT PROFILE:
-        {profile}
+        {self.context['user_data']}
 
         APPROVED LEARNING PLAN:
-        {learning_plan}
+        {self.context['learning_plan']}
 
         Generate the study material.
-        Cover the most important planned topics first.
         """
 
         result = self.call_ai(
             system_prompt,
             user_prompt,
             "Content Generation Stage",
-            max_tokens=2600
+            max_tokens=6000
         )
 
         result = self.validate_response(
@@ -379,64 +250,50 @@ def call_ai(
 
         return result
 
-    # --------------------------------------------------
+    # ==================================================
     # STAGE 3: ASSESSMENT
-    # --------------------------------------------------
+    # ==================================================
 
     def assessment_stage(self):
 
         system_prompt = """
         You are an educational assessment specialist.
 
-        Create an assessment based strictly on the supplied
-        study content.
+        Create an assessment based strictly on the study content.
 
         Include:
 
         1. Multiple-choice questions
         2. Four options per MCQ
         3. Correct answers
-        4. Brief explanations
+        4. Answer explanations
         5. Short-answer questions
-        6. Answers to short questions
+        6. Short-answer solutions
         7. Easy, Medium and Hard difficulty levels
 
         Test understanding, application and analytical ability.
 
-        Do not create questions outside the supplied study content.
-        Clearly label every correct answer.
-
-        Prioritize important learning objectives.
+        Do not introduce questions outside the supplied content.
         """
-
-        study_content = self.limit_text(
-            self.context["study_content"],
-            7000
-        )
-
-        objectives = self.limit_text(
-            self.context["user_data"].get("objectives", ""),
-            1200
-        )
 
         user_prompt = f"""
         STUDENT LEVEL:
-        {self.context['user_data'].get('level', '')}
+        {self.context['user_data']['level']}
 
         LEARNING OBJECTIVES:
-        {objectives}
+        {self.context['user_data']['objectives']}
 
         STUDY CONTENT:
-        {study_content}
+        {self.context['study_content']}
 
-        Create a balanced assessment with answers and explanations.
+        Generate the assessment.
         """
 
         result = self.call_ai(
             system_prompt,
             user_prompt,
             "Assessment Stage",
-            max_tokens=1600
+            max_tokens=3500
         )
 
         result = self.validate_response(
@@ -449,107 +306,99 @@ def call_ai(
 
         return result
 
-    # --------------------------------------------------
+    # ==================================================
     # STAGE 4: REVIEW
-    # --------------------------------------------------
+    # ==================================================
 
-    
-def review_stage(self):
+    def review_stage(self):
 
-    system_prompt = """
-    You are a strict academic quality assurance reviewer.
+        system_prompt = """
+        You are a strict academic quality assurance reviewer.
 
-    Review the supplied study pack against the student's requirements
-    and approved learning plan.
+        Review the study pack excerpts against the student's
+        requirements and learning objectives.
 
-    Evaluate:
+        Evaluate:
 
-    1. Coverage of learning objectives
-    2. Accuracy and consistency of explanations
-    3. Completeness of study notes
-    4. Relevance of practical examples
-    5. Quality of formulas and definitions
-    6. Quality of assessment questions
-    7. Consistency of answers and explanations
-    8. Difficulty-level appropriateness
-    9. Study schedule feasibility
-    10. Missing or repetitive content
+        1. Learning objective coverage
+        2. Explanation quality
+        3. Completeness of notes
+        4. Practical examples
+        5. Formulas and definitions
+        6. Assessment question quality
+        7. Answer consistency
+        8. Difficulty levels
+        9. Study schedule
+        10. Repetition and missing content
 
-    Do not claim external verification of facts.
-    Flag uncertain claims for human verification.
+        Do not claim external factual verification.
 
-    Return a concise review containing:
+        Return:
 
-    - Overall quality: PASS or NEEDS IMPROVEMENT
-    - Score out of 100
-    - Three major strengths
-    - Important identified issues
-    - Specific refinement instructions
+        - Overall quality: PASS or NEEDS IMPROVEMENT
+        - Score out of 100
+        - Strengths
+        - Identified issues
+        - Specific refinement instructions
 
-    Be critical. Do not automatically approve weak content.
-    Focus on actionable improvements.
-    """
+        Be critical and concise.
+        """
 
-    # Limit the review input.
+        profile = str(
+            self.context.get("user_data", {})
+        )[:1000]
 
-    student_profile = str(
-        self.context.get("user_data", {})
-    )[:1200]
+        plan = str(
+            self.context.get("learning_plan", "")
+        )[:2000]
 
-    learning_plan = str(
-        self.context.get("learning_plan", "")
-    )[:2500]
+        content = str(
+            self.context.get("study_content", "")
+        )[:5000]
 
-    study_content = str(
-        self.context.get("study_content", "")
-    )[:6000]
+        assessment = str(
+            self.context.get("assessment", "")
+        )[:2500]
 
-    assessment = str(
-        self.context.get("assessment", "")
-    )[:3000]
+        user_prompt = f"""
+        STUDENT REQUIREMENTS:
+        {profile}
 
-    user_prompt = f"""
-    STUDENT REQUIREMENTS:
-    {student_profile}
+        LEARNING PLAN:
+        {plan}
 
-    APPROVED LEARNING PLAN:
-    {learning_plan}
+        STUDY CONTENT:
+        {content}
 
-    STUDY CONTENT:
-    {study_content}
+        ASSESSMENT:
+        {assessment}
 
-    ASSESSMENT:
-    {assessment}
+        Review these excerpts and provide actionable
+        refinement instructions.
 
-    Review the supplied excerpts.
+        Do not assume omitted sections were reviewed.
+        """
 
-    Important:
-    Some content may be abbreviated. Do not claim to have
-    reviewed sections that were not supplied.
+        result = self.call_ai(
+            system_prompt,
+            user_prompt,
+            "Review Stage",
+            max_tokens=2500
+        )
 
-    Return a concise, actionable quality review.
-    """
+        result = self.validate_response(
+            result,
+            "Review Stage"
+        )
 
-    result = self.call_ai(
-        system_prompt,
-        user_prompt,
-        "Review Stage",
-        max_tokens=2500
-    )
+        self.context["review"] = result
+        self.stage_results["review"] = result
 
-    result = self.validate_response(
-        result,
-        "Review Stage"
-    )
+        return result
 
-    self.context["review"] = result
-    self.stage_results["review"] = result
-
-    return result
-
-    # --------------------------------------------------
+    # ==================================================
     # STAGE 5: REFINEMENT
-    # --------------------------------------------------
+    # ==================================================
 
     def refinement_stage(self):
 
@@ -562,14 +411,14 @@ def review_stage(self):
 
         1. Correct identified weaknesses.
         2. Improve unclear explanations.
-        3. Address missing learning objectives where possible.
+        3. Address missing learning objectives.
         4. Improve assessment quality.
         5. Correct answer inconsistencies.
         6. Remove unnecessary repetition.
         7. Improve study schedule organization.
         8. Preserve useful original content.
 
-        Produce one complete, polished study pack.
+        Produce a complete, polished study pack.
 
         Include:
 
@@ -586,47 +435,41 @@ def review_stage(self):
         ## Revision Checklist
         ## Final Study Recommendations
 
-        If a section is not applicable, state that.
-        Do not invent factual references.
-        Do not claim external verification.
-
-        Prioritize clarity, accuracy and usefulness.
+        Do not invent references or claim external verification.
+        Use professional Markdown formatting.
         """
 
-        profile = self.limit_text(
-            str(self.context["user_data"]),
-            800
-        )
+        # Limit the refinement context to prevent oversized requests.
 
-        learning_plan = self.limit_text(
-            self.context["learning_plan"],
-            1500
-        )
+        profile = str(
+            self.context.get("user_data", {})
+        )[:1200]
 
-        study_content = self.limit_text(
-            self.context["study_content"],
-            6500
-        )
+        plan = str(
+            self.context.get("learning_plan", "")
+        )[:3000]
 
-        assessment = self.limit_text(
-            self.context["assessment"],
-            2500
-        )
+        content = str(
+            self.context.get("study_content", "")
+        )[:7000]
 
-        review = self.limit_text(
-            self.context["review"],
-            1200
-        )
+        assessment = str(
+            self.context.get("assessment", "")
+        )[:3500]
+
+        review = str(
+            self.context.get("review", "")
+        )[:2000]
 
         user_prompt = f"""
         STUDENT PROFILE:
         {profile}
 
         APPROVED LEARNING PLAN:
-        {learning_plan}
+        {plan}
 
         ORIGINAL STUDY CONTENT:
-        {study_content}
+        {content}
 
         ASSESSMENT:
         {assessment}
@@ -634,17 +477,18 @@ def review_stage(self):
         QUALITY REVIEW:
         {review}
 
-        Apply the review recommendations.
+        Produce the complete refined study pack.
 
-        Produce the complete final study pack in Markdown.
-        Preserve important original concepts and examples.
+        Preserve important technical information.
+        Correct the problems identified in the review.
+        Do not claim to reproduce omitted material.
         """
 
         result = self.call_ai(
             system_prompt,
             user_prompt,
             "Refinement Stage",
-            max_tokens=2200
+            max_tokens=6000
         )
 
         result = self.validate_response(
@@ -657,17 +501,22 @@ def review_stage(self):
 
         return result
 
-    # --------------------------------------------------
+    # ==================================================
     # COMPLETE WORKFLOW
-    # --------------------------------------------------
+    # ==================================================
 
     def generate_study_pack(
         self,
         user_data,
         progress_callback=None
     ):
+        """
+        Execute all five workflow stages sequentially.
 
-        # Reset state for each new study pack.
+        This method MUST remain inside the class.
+        """
+
+        # Reset context for a new study pack.
         self.context = {}
         self.stage_results = {}
 
@@ -685,74 +534,6 @@ def review_stage(self):
 
             try:
 
-                if progress_callback:
-                    progress_callback(
-                        index,
-                        stage_name,
-                        "running"
-                    )
-
-                result = (
-                    stage_function(user_data)
-                    if stage_name == "Planning"
-                    else stage_function()
-                )
-
-                results[stage_name] = result
-
-                if progress_callback:
-                    progress_callback(
-                        index + 1,
-                        stage_name,
-                        "completed"
-                    )
-
-            except Exception as e:
-
-                if progress_callback:
-                    progress_callback(
-                        index,
-                        stage_name,
-                        "failed"
-                    )
-
-                raise RuntimeError(
-                    f"Workflow stopped at {stage_name}: {str(e)}"
-                ) from e
-
-        return {
-            "final_study_pack": results["Refinement"],
-            "stage_results": results,
-            "review": results["Review"],
-            "status": "completed"
-        }
-        
-    # --------------------------------------------------
-    # COMPLETE WORKFLOW
-    # --------------------------------------------------
-
-    def generate_study_pack(self, user_data, progress_callback=None):
-        """
-        Execute all five stages sequentially.
-        """
-
-        # Reset previous results for a fresh generation.
-        self.context = {}
-        self.stage_results = {}
-
-        stages = [
-            ("Planning", self.planning_stage),
-            ("Content Generation", self.content_generation_stage),
-            ("Assessment", self.assessment_stage),
-            ("Review", self.review_stage),
-            ("Refinement", self.refinement_stage)
-        ]
-
-        results = {}
-
-        for index, (stage_name, stage_function) in enumerate(stages):
-
-            try:
                 if progress_callback:
                     progress_callback(
                         index,
@@ -795,3 +576,15 @@ def review_stage(self):
         }
 
 
+# ==================================================
+# OPTIONAL LOCAL TEST
+# ==================================================
+
+if __name__ == "__main__":
+
+    print("StudyPackWorkflow class loaded successfully.")
+
+    print(
+        "generate_study_pack available:",
+        hasattr(StudyPackWorkflow, "generate_study_pack")
+    )
