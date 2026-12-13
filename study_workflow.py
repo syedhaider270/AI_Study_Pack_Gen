@@ -1,12 +1,14 @@
 
 import os
 import time
+import math
+from collections import deque
 from groq import Groq
 
 
 class StudyPackWorkflow:
     """
-    Multi-stage AI workflow for personalized study-pack generation.
+    Five-stage AI workflow for personalized study-pack generation.
 
     Stages:
     1. Planning
@@ -14,9 +16,20 @@ class StudyPackWorkflow:
     3. Assessment
     4. Review
     5. Refinement
+
+    Includes:
+    - Groq API integration
+    - Rolling TPM budget safeguard
+    - Stage-specific output limits
+    - Prompt-size controls
+    - Error handling
     """
 
-    def __init__(self, api_key=None, model="openai/gpt-oss-20b"):
+    def __init__(
+        self,
+        api_key=None,
+        model="openai/gpt-oss-20b"
+    ):
 
         self.api_key = api_key or os.getenv("GROQ_API_KEY")
 
@@ -29,6 +42,86 @@ class StudyPackWorkflow:
         self.context = {}
         self.stage_results = {}
 
+        # Conservative local TPM safeguard.
+        self.tpm_limit = 8000
+        self.safety_budget = 6500
+
+        # Approximate tokens reserved per request.
+        self.token_history = deque()
+
+    # --------------------------------------------------
+    # TEXT AND TOKEN HELPERS
+    # --------------------------------------------------
+
+    def limit_text(self, text, max_chars):
+        """Limit text passed between workflow stages."""
+
+        if not isinstance(text, str):
+            text = str(text)
+
+        if len(text) <= max_chars:
+            return text
+
+        return (
+            text[:max_chars]
+            + "\n\n[Content abbreviated to control API usage.]"
+        )
+
+    def estimate_tokens(self, text):
+        """
+        Conservative rough estimate.
+        Actual tokenization depends on the model.
+        """
+
+        return math.ceil(len(text) / 3)
+
+    def wait_for_token_budget(self, estimated_tokens):
+        """
+        Keep estimated requests within a rolling 60-second
+        local budget for this workflow instance.
+        """
+
+        if estimated_tokens > self.safety_budget:
+            raise RuntimeError(
+                f"Estimated request size is {estimated_tokens} tokens. "
+                f"The configured safe request budget is "
+                f"{self.safety_budget}. Reduce the prompt or output limit."
+            )
+
+        while True:
+
+            now = time.monotonic()
+
+            # Remove requests older than 60 seconds.
+            while (
+                self.token_history
+                and now - self.token_history[0][0] >= 60
+            ):
+                self.token_history.popleft()
+
+            used_tokens = sum(
+                item[1] for item in self.token_history
+            )
+
+            if used_tokens + estimated_tokens <= self.safety_budget:
+                self.token_history.append(
+                    (now, estimated_tokens)
+                )
+                return
+
+            # Wait until the oldest reservation expires.
+            wait_time = max(
+                1,
+                60 - (now - self.token_history[0][0]) + 1
+            )
+
+            print(
+                f"TPM safeguard: waiting approximately "
+                f"{int(wait_time)} seconds..."
+            )
+
+            time.sleep(wait_time)
+
     # --------------------------------------------------
     # COMMON AI CALL FUNCTION
     # --------------------------------------------------
@@ -38,11 +131,33 @@ class StudyPackWorkflow:
         system_prompt,
         user_prompt,
         stage_name,
-        max_tokens=7500
+        max_tokens=2000
     ):
-        """Call Groq with retry and token-limit error handling."""
+        """Call Groq with token safeguards and error handling."""
 
-        max_retries = 3
+        messages = [
+            {
+                "role": "system",
+                "content": system_prompt
+            },
+            {
+                "role": "user",
+                "content": user_prompt
+            }
+        ]
+
+        # Estimate complete request size, including output allowance.
+        prompt_text = system_prompt + user_prompt
+
+        estimated_tokens = (
+            self.estimate_tokens(prompt_text)
+            + max_tokens
+        )
+
+        # Reserve budget before calling Groq.
+        self.wait_for_token_budget(estimated_tokens)
+
+        max_retries = 2
 
         for attempt in range(max_retries):
 
@@ -50,16 +165,7 @@ class StudyPackWorkflow:
 
                 response = self.client.chat.completions.create(
                     model=self.model,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": system_prompt
-                        },
-                        {
-                            "role": "user",
-                            "content": user_prompt
-                        }
-                    ],
+                    messages=messages,
                     temperature=0.4,
                     max_tokens=max_tokens
                 )
@@ -78,7 +184,7 @@ class StudyPackWorkflow:
                 error_message = str(e).lower()
                 status_code = getattr(e, "status_code", None)
 
-                # Do not retry oversized requests.
+                # Do not retry an oversized request.
                 if (
                     status_code == 413
                     or "tokens per minute" in error_message
@@ -86,12 +192,19 @@ class StudyPackWorkflow:
                 ):
 
                     raise RuntimeError(
-                        f"{stage_name}: Request exceeded Groq's "
-                        "token limit. Reduce the prompt size "
-                        "or output token limit."
+                        f"{stage_name}: Groq rejected the request "
+                        "because it exceeded the token limit. "
+                        "Reduce the input size or output token allowance."
                     ) from e
 
-                # Retry other temporary errors.
+                # Do not blindly retry rate-limit errors.
+                if status_code == 429:
+
+                    raise RuntimeError(
+                        f"{stage_name}: Groq rate limit reached. "
+                        "Please wait before generating another study pack."
+                    ) from e
+
                 if attempt == max_retries - 1:
 
                     raise RuntimeError(
@@ -99,17 +212,15 @@ class StudyPackWorkflow:
                         f"{max_retries} attempts: {str(e)}"
                     ) from e
 
-                time.sleep(2 ** attempt)
+                time.sleep(3 * (attempt + 1))
 
     # --------------------------------------------------
     # RESPONSE VALIDATION
     # --------------------------------------------------
 
     def validate_response(self, result, stage_name):
-        """Basic response validation."""
 
         if not isinstance(result, str) or len(result.strip()) < 30:
-
             raise ValueError(
                 f"{stage_name} returned incomplete content."
             )
@@ -129,7 +240,7 @@ class StudyPackWorkflow:
         knowledge level, learning objectives, available time and
         requested completion duration.
 
-        Your plan must include:
+        Include:
 
         1. Learning goals
         2. Logical learning modules
@@ -142,24 +253,35 @@ class StudyPackWorkflow:
 
         Respect the student's available study hours.
         Do not invent syllabus requirements.
-        Clearly identify any assumptions.
-        Return a well-structured Markdown document.
+        Clearly identify assumptions.
+
+        Return a structured Markdown document.
         """
+
+        syllabus = self.limit_text(
+            user_data.get("syllabus") or "Not provided",
+            5000
+        )
+
+        objectives = self.limit_text(
+            user_data.get("objectives", ""),
+            2000
+        )
 
         user_prompt = f"""
         STUDENT INFORMATION:
 
-        Subject: {user_data['subject']}
-        Topic: {user_data['topic']}
-        Knowledge Level: {user_data['level']}
-        Completion Duration: {user_data['duration']}
-        Weekly Study Hours: {user_data['hours']}
+        Subject: {user_data.get('subject', '')}
+        Topic: {user_data.get('topic', '')}
+        Knowledge Level: {user_data.get('level', '')}
+        Completion Duration: {user_data.get('duration', '')}
+        Weekly Study Hours: {user_data.get('hours', '')}
 
         Learning Objectives:
-        {user_data['objectives']}
+        {objectives}
 
         Additional Syllabus / Reference Material:
-        {user_data['syllabus'] or 'Not provided'}
+        {syllabus}
 
         Create the personalized learning plan.
         """
@@ -168,7 +290,7 @@ class StudyPackWorkflow:
             system_prompt,
             user_prompt,
             "Planning Stage",
-            max_tokens=4000
+            max_tokens=1600
         )
 
         result = self.validate_response(
@@ -192,42 +314,52 @@ class StudyPackWorkflow:
         system_prompt = """
         You are an expert educational content developer.
 
-        Generate comprehensive but easy-to-understand study material
-        using the student's profile and approved learning plan.
+        Generate useful, comprehensive and easy-to-understand
+        study material using the student's profile and learning plan.
 
         Include:
 
-        1. Detailed study notes for every planned module
+        1. Study notes for planned modules
         2. Definitions and fundamental concepts
         3. Step-by-step explanations
         4. Practical examples and applications
         5. Important formulas, where applicable
         6. Common mistakes and misconceptions
-        7. Key points for examination preparation
+        7. Examination preparation points
         8. Flashcards with questions and answers
 
         Adapt explanations to the student's knowledge level.
 
         Maintain consistency with the learning plan.
         Do not introduce unrelated topics.
-        Use Markdown headings and tables where appropriate.
+
+        Prioritize important concepts and avoid unnecessary repetition.
+        Return well-structured Markdown.
         """
+
+        profile = str(self.context["user_data"])
+
+        learning_plan = self.limit_text(
+            self.context["learning_plan"],
+            7000
+        )
 
         user_prompt = f"""
         STUDENT PROFILE:
-        {self.context['user_data']}
+        {profile}
 
         APPROVED LEARNING PLAN:
-        {self.context['learning_plan']}
+        {learning_plan}
 
-        Generate the complete study material.
+        Generate the study material.
+        Cover the most important planned topics first.
         """
 
         result = self.call_ai(
             system_prompt,
             user_prompt,
             "Content Generation Stage",
-            max_tokens=7500
+            max_tokens=2600
         )
 
         result = self.validate_response(
@@ -249,43 +381,55 @@ class StudyPackWorkflow:
         system_prompt = """
         You are an educational assessment specialist.
 
-        Create an assessment strictly based on the supplied study content.
+        Create an assessment based strictly on the supplied
+        study content.
 
         Include:
 
-        1. Multiple-choice questions (MCQs)
+        1. Multiple-choice questions
         2. Four options per MCQ
         3. Correct answers
-        4. Explanations for correct answers
+        4. Brief explanations
         5. Short-answer questions
         6. Answers to short questions
-        7. Difficulty levels: Easy, Medium and Hard
+        7. Easy, Medium and Hard difficulty levels
 
-        Generate a balanced assessment that tests understanding,
-        application and analytical ability.
+        Test understanding, application and analytical ability.
 
         Do not create questions outside the supplied study content.
         Clearly label every correct answer.
+
+        Prioritize important learning objectives.
         """
+
+        study_content = self.limit_text(
+            self.context["study_content"],
+            7000
+        )
+
+        objectives = self.limit_text(
+            self.context["user_data"].get("objectives", ""),
+            1200
+        )
 
         user_prompt = f"""
         STUDENT LEVEL:
-        {self.context['user_data']['level']}
+        {self.context['user_data'].get('level', '')}
 
         LEARNING OBJECTIVES:
-        {self.context['user_data']['objectives']}
+        {objectives}
 
         STUDY CONTENT:
-        {self.context['study_content']}
+        {study_content}
 
-        Generate the assessment with answers and explanations.
+        Create a balanced assessment with answers and explanations.
         """
 
         result = self.call_ai(
             system_prompt,
             user_prompt,
             "Assessment Stage",
-            max_tokens=4000
+            max_tokens=1600
         )
 
         result = self.validate_response(
@@ -307,8 +451,7 @@ class StudyPackWorkflow:
         system_prompt = """
         You are a strict academic quality assurance reviewer.
 
-        Review the supplied study-pack material against the student's
-        requirements and approved learning plan.
+        Review the supplied excerpts of the study pack.
 
         Evaluate:
 
@@ -326,7 +469,7 @@ class StudyPackWorkflow:
         Do not claim external verification of facts.
         Flag uncertain claims for human verification.
 
-        Return a structured review containing:
+        Return:
 
         - Overall quality: PASS or NEEDS IMPROVEMENT
         - Score out of 100
@@ -334,31 +477,36 @@ class StudyPackWorkflow:
         - Identified issues
         - Specific refinement instructions
 
-        Be critical. Do not automatically approve weak content.
-        Keep the review concise and actionable.
+        Be critical and concise.
+
+        IMPORTANT:
+        Review only the supplied excerpts.
+        Do not claim that unprovided material was reviewed.
         """
 
-        # Keep review input within a controlled size.
+        profile = self.limit_text(
+            str(self.context["user_data"]),
+            800
+        )
 
-        student_profile = str(
-            self.context.get("user_data", {})
-        )[:1500]
+        learning_plan = self.limit_text(
+            self.context["learning_plan"],
+            1500
+        )
 
-        learning_plan = str(
-            self.context.get("learning_plan", "")
-        )[:3000]
+        study_content = self.limit_text(
+            self.context["study_content"],
+            4500
+        )
 
-        study_content = str(
-            self.context.get("study_content", "")
-        )[:8000]
-
-        assessment = str(
-            self.context.get("assessment", "")
-        )[:4000]
+        assessment = self.limit_text(
+            self.context["assessment"],
+            2000
+        )
 
         user_prompt = f"""
-        ORIGINAL STUDENT REQUIREMENTS:
-        {student_profile}
+        STUDENT REQUIREMENTS:
+        {profile}
 
         LEARNING PLAN:
         {learning_plan}
@@ -369,20 +517,17 @@ class StudyPackWorkflow:
         ASSESSMENT:
         {assessment}
 
-        Review the supplied material and provide
-        specific refinement instructions.
+        Review these excerpts.
 
-        IMPORTANT:
-        The supplied material may be abbreviated.
-        Identify limitations caused by missing content.
-        Do not assume that omitted sections have been reviewed.
+        Identify important weaknesses and provide
+        specific instructions for refinement.
         """
 
         result = self.call_ai(
             system_prompt,
             user_prompt,
             "Review Stage",
-            max_tokens=1200
+            max_tokens=900
         )
 
         result = self.validate_response(
@@ -404,23 +549,22 @@ class StudyPackWorkflow:
         system_prompt = """
         You are a senior educational content editor.
 
-        Your job is to refine the entire study pack using the
-        quality review provided.
+        Refine the study pack using the quality review.
 
         You must:
 
         1. Correct identified weaknesses.
         2. Improve unclear explanations.
-        3. Address missing learning objectives.
+        3. Address missing learning objectives where possible.
         4. Improve assessment quality.
-        5. Correct inconsistencies between answers and questions.
+        5. Correct answer inconsistencies.
         6. Remove unnecessary repetition.
         7. Improve study schedule organization.
         8. Preserve useful original content.
 
-        Produce ONE complete, polished and final study pack.
+        Produce one complete, polished study pack.
 
-        Final output must contain:
+        Include:
 
         # Personalized Study Pack
         ## Student Learning Profile
@@ -435,36 +579,65 @@ class StudyPackWorkflow:
         ## Revision Checklist
         ## Final Study Recommendations
 
-        If a section is not applicable, clearly state that.
-        Do not invent factual references or claim external verification.
-        Use professional, readable Markdown formatting.
+        If a section is not applicable, state that.
+        Do not invent factual references.
+        Do not claim external verification.
+
+        Prioritize clarity, accuracy and usefulness.
         """
+
+        profile = self.limit_text(
+            str(self.context["user_data"]),
+            800
+        )
+
+        learning_plan = self.limit_text(
+            self.context["learning_plan"],
+            1500
+        )
+
+        study_content = self.limit_text(
+            self.context["study_content"],
+            6500
+        )
+
+        assessment = self.limit_text(
+            self.context["assessment"],
+            2500
+        )
+
+        review = self.limit_text(
+            self.context["review"],
+            1200
+        )
 
         user_prompt = f"""
         STUDENT PROFILE:
-        {self.context['user_data']}
+        {profile}
 
         APPROVED LEARNING PLAN:
-        {self.context['learning_plan']}
+        {learning_plan}
 
         ORIGINAL STUDY CONTENT:
-        {self.context['study_content']}
+        {study_content}
 
         ASSESSMENT:
-        {self.context['assessment']}
+        {assessment}
 
         QUALITY REVIEW:
-        {self.context['review']}
+        {review}
 
-        Apply the review recommendations and generate
-        the complete refined study pack.
+        Apply the review recommendations.
+
+        Produce the complete final study pack in Markdown.
+        Preserve important original concepts and examples.
         """
 
         result = self.call_ai(
             system_prompt,
             user_prompt,
             "Refinement Stage",
-            max_tokens=7500
+            max_tokens=2200
         )
 
         result = self.validate_response(
@@ -481,7 +654,15 @@ class StudyPackWorkflow:
     # COMPLETE WORKFLOW
     # --------------------------------------------------
 
-    def generate_study_pack(self, user_data, progress_callback=None):
+    def generate_study_pack(
+        self,
+        user_data,
+        progress_callback=None
+    ):
+
+        # Reset state for each new study pack.
+        self.context = {}
+        self.stage_results = {}
 
         stages = [
             ("Planning", self.planning_stage),
