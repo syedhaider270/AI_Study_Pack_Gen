@@ -453,99 +453,99 @@ def call_ai(
     # STAGE 4: REVIEW
     # --------------------------------------------------
 
-    def review_stage(self):
+    
+def review_stage(self):
 
-        system_prompt = """
-        You are a strict academic quality assurance reviewer.
+    system_prompt = """
+    You are a strict academic quality assurance reviewer.
 
-        Review the supplied excerpts of the study pack.
+    Review the supplied study pack against the student's requirements
+    and approved learning plan.
 
-        Evaluate:
+    Evaluate:
 
-        1. Coverage of learning objectives
-        2. Accuracy and consistency of explanations
-        3. Completeness of study notes
-        4. Relevance of practical examples
-        5. Quality of formulas and definitions
-        6. Quality of assessment questions
-        7. Consistency of answers and explanations
-        8. Difficulty-level appropriateness
-        9. Study schedule feasibility
-        10. Missing or repetitive content
+    1. Coverage of learning objectives
+    2. Accuracy and consistency of explanations
+    3. Completeness of study notes
+    4. Relevance of practical examples
+    5. Quality of formulas and definitions
+    6. Quality of assessment questions
+    7. Consistency of answers and explanations
+    8. Difficulty-level appropriateness
+    9. Study schedule feasibility
+    10. Missing or repetitive content
 
-        Do not claim external verification of facts.
-        Flag uncertain claims for human verification.
+    Do not claim external verification of facts.
+    Flag uncertain claims for human verification.
 
-        Return:
+    Return a concise review containing:
 
-        - Overall quality: PASS or NEEDS IMPROVEMENT
-        - Score out of 100
-        - Strengths
-        - Identified issues
-        - Specific refinement instructions
+    - Overall quality: PASS or NEEDS IMPROVEMENT
+    - Score out of 100
+    - Three major strengths
+    - Important identified issues
+    - Specific refinement instructions
 
-        Be critical and concise.
+    Be critical. Do not automatically approve weak content.
+    Focus on actionable improvements.
+    """
 
-        IMPORTANT:
-        Review only the supplied excerpts.
-        Do not claim that unprovided material was reviewed.
-        """
+    # Limit the review input.
 
-        profile = self.limit_text(
-            str(self.context["user_data"]),
-            800
-        )
+    student_profile = str(
+        self.context.get("user_data", {})
+    )[:1200]
 
-        learning_plan = self.limit_text(
-            self.context["learning_plan"],
-            1500
-        )
+    learning_plan = str(
+        self.context.get("learning_plan", "")
+    )[:2500]
 
-        study_content = self.limit_text(
-            self.context["study_content"],
-            4500
-        )
+    study_content = str(
+        self.context.get("study_content", "")
+    )[:6000]
 
-        assessment = self.limit_text(
-            self.context["assessment"],
-            2000
-        )
+    assessment = str(
+        self.context.get("assessment", "")
+    )[:3000]
 
-        user_prompt = f"""
-        STUDENT REQUIREMENTS:
-        {profile}
+    user_prompt = f"""
+    STUDENT REQUIREMENTS:
+    {student_profile}
 
-        LEARNING PLAN:
-        {learning_plan}
+    APPROVED LEARNING PLAN:
+    {learning_plan}
 
-        STUDY NOTES:
-        {study_content}
+    STUDY CONTENT:
+    {study_content}
 
-        ASSESSMENT:
-        {assessment}
+    ASSESSMENT:
+    {assessment}
 
-        Review these excerpts.
+    Review the supplied excerpts.
 
-        Identify important weaknesses and provide
-        specific instructions for refinement.
-        """
+    Important:
+    Some content may be abbreviated. Do not claim to have
+    reviewed sections that were not supplied.
 
-        result = self.call_ai(
-            system_prompt,
-            user_prompt,
-            "Review Stage",
-            max_tokens=900
-        )
+    Return a concise, actionable quality review.
+    """
 
-        result = self.validate_response(
-            result,
-            "Review Stage"
-        )
+    result = self.call_ai(
+        system_prompt,
+        user_prompt,
+        "Review Stage",
+        max_tokens=2500
+    )
 
-        self.context["review"] = result
-        self.stage_results["review"] = result
+    result = self.validate_response(
+        result,
+        "Review Stage"
+    )
 
-        return result
+    self.context["review"] = result
+    self.stage_results["review"] = result
+
+    return result
 
     # --------------------------------------------------
     # STAGE 5: REFINEMENT
