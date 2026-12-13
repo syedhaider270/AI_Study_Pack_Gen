@@ -126,93 +126,100 @@ class StudyPackWorkflow:
     # COMMON AI CALL FUNCTION
     # --------------------------------------------------
 
-    def call_ai(
-        self,
-        system_prompt,
-        user_prompt,
-        stage_name,
-        max_tokens=2000
-    ):
-        """Call Groq with token safeguards and error handling."""
+    
+def call_ai(
+    self,
+    system_prompt,
+    user_prompt,
+    stage_name,
+    max_tokens=4000
+):
+    """Call Groq with controlled reasoning and improved diagnostics."""
 
-        messages = [
-            {
-                "role": "system",
-                "content": system_prompt
-            },
-            {
-                "role": "user",
-                "content": user_prompt
-            }
-        ]
+    max_retries = 3
 
-        # Estimate complete request size, including output allowance.
-        prompt_text = system_prompt + user_prompt
+    for attempt in range(max_retries):
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": system_prompt
+                    },
+                    {
+                        "role": "user",
+                        "content": user_prompt
+                    }
+                ],
+                temperature=0.4,
 
-        estimated_tokens = (
-            self.estimate_tokens(prompt_text)
-            + max_tokens
-        )
+                # Total completion budget, including reasoning.
+                max_completion_tokens=max_tokens,
 
-        # Reserve budget before calling Groq.
-        self.wait_for_token_budget(estimated_tokens)
+                # Reduce internal reasoning-token consumption.
+                reasoning_effort="low",
 
-        max_retries = 2
+                # We need the final answer, not the reasoning field.
+                include_reasoning=False
+            )
 
-        for attempt in range(max_retries):
-
-            try:
-
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    temperature=0.4,
-                    max_tokens=max_tokens
+            if not response.choices:
+                raise RuntimeError(
+                    f"{stage_name}: Groq returned no completion choices."
                 )
 
-                result = response.choices[0].message.content
+            choice = response.choices[0]
+            message = choice.message
+            result = message.content
 
-                if not result or not result.strip():
-                    raise ValueError(
-                        "The AI returned an empty response."
+            if not result or not result.strip():
+
+                finish_reason = choice.finish_reason
+
+                usage_info = "Usage information unavailable."
+
+                if response.usage:
+                    usage_info = (
+                        f"Prompt tokens: {response.usage.prompt_tokens}; "
+                        f"completion tokens: "
+                        f"{response.usage.completion_tokens}."
                     )
 
-                return result.strip()
+                raise RuntimeError(
+                    f"{stage_name}: Groq returned empty content. "
+                    f"Finish reason: {finish_reason}. "
+                    f"{usage_info} "
+                    "Try increasing max_completion_tokens or "
+                    "reducing the input prompt."
+                )
 
-            except Exception as e:
+            return result.strip()
 
-                error_message = str(e).lower()
-                status_code = getattr(e, "status_code", None)
+        except Exception as e:
 
-                # Do not retry an oversized request.
-                if (
-                    status_code == 413
-                    or "tokens per minute" in error_message
-                    or "request too large" in error_message
-                ):
+            error_message = str(e).lower()
+            status_code = getattr(e, "status_code", None)
 
-                    raise RuntimeError(
-                        f"{stage_name}: Groq rejected the request "
-                        "because it exceeded the token limit. "
-                        "Reduce the input size or output token allowance."
-                    ) from e
+            # Do not retry token-limit or empty-response errors.
+            if (
+                status_code == 413
+                or "tokens per minute" in error_message
+                or "request too large" in error_message
+                or "returned empty content" in error_message
+                or "no completion choices" in error_message
+            ):
+                raise RuntimeError(
+                    f"{stage_name} failed: {str(e)}"
+                ) from e
 
-                # Do not blindly retry rate-limit errors.
-                if status_code == 429:
+            if attempt == max_retries - 1:
+                raise RuntimeError(
+                    f"{stage_name} failed after "
+                    f"{max_retries} attempts: {str(e)}"
+                ) from e
 
-                    raise RuntimeError(
-                        f"{stage_name}: Groq rate limit reached. "
-                        "Please wait before generating another study pack."
-                    ) from e
-
-                if attempt == max_retries - 1:
-
-                    raise RuntimeError(
-                        f"{stage_name} failed after "
-                        f"{max_retries} attempts: {str(e)}"
-                    ) from e
-
-                time.sleep(3 * (attempt + 1))
+            time.sleep(2 ** attempt)
 
     # --------------------------------------------------
     # RESPONSE VALIDATION
